@@ -5,7 +5,7 @@ import { jsonError, jsonOk } from "@/lib/http";
 const updateSettingsSchema = z.object({
   schedulerEnabled: z.boolean().optional(),
   defaultIntervalMinutes: z.coerce.number().int().min(1).max(1440).optional(),
-  maxVideosPerUp: z.coerce.number().int().min(1).max(50).optional(),
+  maxVideosPerUp: z.coerce.number().int().min(1).max(300).optional(),
   requestDelayMinMs: z.coerce.number().int().min(0).max(60_000).optional(),
   requestDelayMaxMs: z.coerce.number().int().min(0).max(60_000).optional(),
   biliCookie: z.string().optional(),
@@ -17,6 +17,8 @@ export async function GET() {
 }
 
 export async function PATCH(request: Request) {
+  const startedAt = Date.now();
+  console.debug("收到应用设置保存请求", { settingId: "singleton" });
   try {
     const body = updateSettingsSchema.parse(await request.json());
     const min = body.requestDelayMinMs;
@@ -32,12 +34,22 @@ export async function PATCH(request: Request) {
         : {}),
     };
 
-    const settings = await prisma.appSetting.update({
+    const settings = await prisma.appSetting.upsert({
       where: { id: "singleton" },
-      data,
+      create: { id: "singleton", ...data },
+      update: data,
+    });
+    console.debug("应用设置保存成功", {
+      settingId: settings.id,
+      durationMs: Date.now() - startedAt,
     });
     return jsonOk(settings);
   } catch (error) {
+    console.debug("应用设置保存失败", {
+      settingId: "singleton",
+      durationMs: Date.now() - startedAt,
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
     return jsonError(error);
   }
 }

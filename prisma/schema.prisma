@@ -56,6 +56,9 @@ model ContentItem {
   durationText   String?
   durationSeconds Int      @default(0)
   category       String?
+  categoryId     Int?
+  categoryV2Id   Int?
+  tags           Json?
   viewCount      Int       @default(0)
   danmakuCount   Int       @default(0)
   replyCount     Int       @default(0)

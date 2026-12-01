@@ -25,6 +25,38 @@ function jsonResponse(payload: unknown, status = 200) {
 describe("bilibili client", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { available: 350, expected: 300, pages: 6 },
+    { available: 112, expected: 112, pages: 3 },
+  ])("collects $expected videos in $pages pages", async ({ available, expected, pages }) => {
+    const requestedPages: number[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/x/web-interface/view/detail") {
+        return jsonResponse({ code: 0, data: { View: { stat: {} } } });
+      }
+
+      expect(url.pathname).toBe("/x/space/wbi/arc/search");
+      expect(url.searchParams.get("ps")).toBe("50");
+      const page = Number(url.searchParams.get("pn"));
+      requestedPages.push(page);
+      const offset = (page - 1) * 50;
+      const vlist = Array.from({ length: Math.min(50, available - offset) }, (_, index) => ({
+        bvid: `BV${offset + index + 1}`,
+        title: `视频 ${offset + index + 1}`,
+      }));
+      return jsonResponse({ code: 0, data: { list: { vlist }, page: { count: available, ps: 50 } } });
+    }));
+
+    const { fetchCreatorVideos } = await import("@/lib/bilibili/client");
+    const videos = await fetchCreatorVideos("123", 300);
+    expect(requestedPages).toEqual(Array.from({ length: pages }, (_, index) => index + 1));
+    expect(videos.map(({ bvid }) => bvid)).toEqual(
+      Array.from({ length: expected }, (_, index) => `BV${index + 1}`),
+    );
   });
 
   it("hydrates favorite, coin, like, and share counts from video stat endpoint", async () => {
@@ -55,20 +87,26 @@ describe("bilibili client", () => {
         });
       }
 
-      if (url.pathname === "/x/web-interface/view") {
+      if (url.pathname === "/x/web-interface/view/detail") {
         expect(url.searchParams.get("bvid")).toBe("BV1xx411c7mD");
         return jsonResponse({
           code: 0,
           data: {
-            stat: {
-              view: 1234,
-              danmaku: 56,
-              reply: 78,
-              favorite: 90,
-              coin: 12,
-              share: 34,
-              like: 567,
+            View: {
+              tid: 188,
+              tid_v2: 2020,
+              tname: "",
+              stat: {
+                view: 1234,
+                danmaku: 56,
+                reply: 78,
+                favorite: 90,
+                coin: 12,
+                share: 34,
+                like: 567,
+              },
             },
+            Tags: [{ tag_name: " 数码 " }, { tag_name: "数码" }, {}],
           },
         });
       }
@@ -83,6 +121,10 @@ describe("bilibili client", () => {
     expect(videos).toHaveLength(1);
     expect(videos[0]).toMatchObject({
       bvid: "BV1xx411c7mD",
+      category: "科技",
+      categoryId: 188,
+      categoryV2Id: 2020,
+      tags: ["数码"],
       viewCount: 1234,
       danmakuCount: 56,
       replyCount: 78,
@@ -118,7 +160,7 @@ describe("bilibili client", () => {
         });
       }
 
-      if (url.pathname === "/x/web-interface/view") {
+      if (url.pathname === "/x/web-interface/view/detail") {
         return jsonResponse({ code: -412, message: "请求被拦截" }, 412);
       }
 

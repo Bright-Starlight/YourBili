@@ -42,21 +42,23 @@ type CreatorCardResponse = {
   like_num?: number;
 };
 
+type ArcVideo = {
+  aid?: string | number;
+  bvid?: string;
+  title?: string;
+  pic?: string;
+  created?: number;
+  length?: string;
+  play?: string | number;
+  video_review?: string | number;
+  comment?: string | number;
+  typeid?: number;
+  typename?: string;
+};
+
 type ArcSearchResponse = {
   list?: {
-    vlist?: Array<{
-      aid?: string | number;
-      bvid?: string;
-      title?: string;
-      pic?: string;
-      created?: number;
-      length?: string;
-      play?: string | number;
-      video_review?: string | number;
-      comment?: string | number;
-      typeid?: number;
-      typename?: string;
-    }>;
+    vlist?: ArcVideo[];
   };
   page?: {
     count?: number;
@@ -77,8 +79,15 @@ type VideoStatFields = {
   like?: number | string;
 };
 
-type VideoViewResponse = VideoStatFields & {
-  stat?: VideoStatFields;
+type VideoDetailResponse = {
+  View?: {
+    stat?: VideoStatFields;
+    tid?: number;
+    tname?: string;
+    tid_v2?: number;
+    tname_v2?: string;
+  };
+  Tags?: Array<{ tag_name?: string }>;
 };
 
 export type BiliCreatorProfile = {
@@ -102,6 +111,9 @@ export type BiliVideoItem = {
   durationText: string | null;
   durationSeconds: number;
   category: string | null;
+  categoryId?: number;
+  categoryV2Id?: number;
+  tags?: string[];
   viewCount: number;
   danmakuCount: number;
   replyCount: number;
@@ -187,56 +199,141 @@ export async function fetchCreatorProfile(mid: string): Promise<BiliCreatorProfi
   };
 }
 
-export async function fetchVideoStats(bvid: string, cookie?: string): Promise<BiliVideoStats> {
-  const url = new URL("https://api.bilibili.com/x/web-interface/view");
+type BiliVideoDetail = Partial<BiliVideoStats> & {
+  category?: string;
+  categoryId?: number;
+  categoryV2Id?: number;
+  tags?: string[];
+};
+
+type BiliCategoryNode = {
+  id: number;
+  name: string;
+  children?: BiliCategoryNode[];
+};
+
+let categoryCache: { cookie: string; expiresAt: number; paths: Promise<ReadonlyMap<number, string>> } | undefined;
+
+export async function fetchCategoryPaths(cookie: string): Promise<ReadonlyMap<number, string>> {
+  if (!/(?:^|;\s*)SESSDATA=[^;\s]+/.test(cookie)) return new Map();
+  if (categoryCache?.cookie === cookie && categoryCache.expiresAt > Date.now()) {
+    return categoryCache.paths;
+  }
+
+  const paths = fetchBiliJson<{ typelist: BiliCategoryNode[] }>(
+    "https://member.bilibili.com/x/vupre/web/archive/pre",
+    {
+      headers: { cookie, referer: "https://member.bilibili.com/" },
+      signal: AbortSignal.timeout(10_000),
+    },
+  ).then(({ typelist }) => {
+    const result = new Map<number, string>();
+    // 与 biliup 的 useTidNames 一样，从投稿预处理接口解析分区树。
+    function visit(nodes: BiliCategoryNode[], parent?: string) {
+      for (const node of nodes) {
+        const path = parent ? `${parent} / ${node.name}` : node.name;
+        result.set(node.id, path);
+        visit(node.children ?? [], path);
+      }
+    }
+    visit(typelist);
+    console.debug("收到 B 站投稿分区树", { count: result.size });
+    return result;
+  });
+  categoryCache = { cookie, expiresAt: Date.now() + 60 * 60 * 1000, paths };
+  try {
+    return await paths;
+  } catch (error) {
+    if (categoryCache?.paths === paths) categoryCache = undefined;
+    throw error;
+  }
+}
+
+export async function fetchVideoDetail(bvid: string, cookie?: string): Promise<BiliVideoDetail> {
+  const url = new URL("https://api.bilibili.com/x/web-interface/view/detail");
   url.searchParams.set("bvid", bvid);
 
-  const data = await fetchBiliJson<VideoViewResponse>(url.toString(), {
+  const data = await fetchBiliJson<VideoDetailResponse>(url.toString(), {
     headers: {
       ...(cookie ? { cookie } : {}),
       referer: `https://www.bilibili.com/video/${bvid}`,
     },
   });
-  const stat = data.stat ?? data;
+  const view = data.View;
+  const stat = view?.stat;
+  const tags = data.Tags?.flatMap(({ tag_name }) => {
+    const name = tag_name?.trim();
+    return name ? [name] : [];
+  });
 
   return {
-    viewCount: parseBiliNumber(stat.view),
-    danmakuCount: parseBiliNumber(stat.danmaku),
-    replyCount: parseBiliNumber(stat.reply),
-    favoriteCount: parseBiliNumber(stat.favorite),
-    coinCount: parseBiliNumber(stat.coin),
-    shareCount: parseBiliNumber(stat.share),
-    likeCount: parseBiliNumber(stat.like),
+    category: view?.tname_v2?.trim() || view?.tname?.trim() || undefined,
+    categoryId: view?.tid || undefined,
+    categoryV2Id: view?.tid_v2 || undefined,
+    tags: tags && [...new Set(tags)],
+    ...(stat ? {
+      viewCount: parseBiliNumber(stat.view),
+      danmakuCount: parseBiliNumber(stat.danmaku),
+      replyCount: parseBiliNumber(stat.reply),
+      favoriteCount: parseBiliNumber(stat.favorite),
+      coinCount: parseBiliNumber(stat.coin),
+      shareCount: parseBiliNumber(stat.share),
+      likeCount: parseBiliNumber(stat.like),
+    } : {}),
   };
 }
 
 export async function fetchCreatorVideos(mid: string, limit = 30): Promise<BiliVideoItem[]> {
   const cookie = await getBiliRequestCookie();
-  const signedParams = await signWithLiveWbiKeys({
-    mid,
-    pn: 1,
-    ps: Math.min(Math.max(limit, 1), 50),
-    tid: 0,
-    keyword: "",
-    order: "pubdate",
-    platform: "web",
-  });
+  const target = Math.min(Math.max(limit, 1), 300);
+  const pageSize = Math.min(target, 50);
+  const entries = new Map<string, ArcVideo>();
 
-  const url = new URL("https://api.bilibili.com/x/space/wbi/arc/search");
-  for (const [key, value] of Object.entries(signedParams)) {
-    url.searchParams.set(key, value);
+  for (let page = 1; entries.size < target; page += 1) {
+    const signedParams = await signWithLiveWbiKeys({
+      mid,
+      pn: page,
+      ps: pageSize,
+      tid: 0,
+      keyword: "",
+      order: "pubdate",
+      platform: "web",
+    });
+
+    const url = new URL("https://api.bilibili.com/x/space/wbi/arc/search");
+    for (const [key, value] of Object.entries(signedParams)) {
+      url.searchParams.set(key, value);
+    }
+
+    console.debug("请求 UP 主视频列表", { mid, page, pageSize });
+    const data = await fetchBiliJson<ArcSearchResponse>(url.toString(), {
+      headers: {
+        cookie,
+        referer: `https://space.bilibili.com/${mid}/video`,
+      },
+    });
+    const list = data.list?.vlist ?? [];
+    const previousCount = entries.size;
+    for (const item of list) {
+      if (item.bvid && item.title && !entries.has(item.bvid)) {
+        entries.set(item.bvid, item);
+      }
+    }
+    console.debug("收到 UP 主视频列表", { mid, page, received: list.length, collected: entries.size });
+
+    const actualPageSize = data.page?.ps || pageSize;
+    const total = data.page?.count;
+    if (
+      list.length === 0 ||
+      (total !== undefined ? page * actualPageSize >= total : list.length < actualPageSize) ||
+      entries.size === previousCount
+    ) {
+      break;
+    }
   }
 
-  const data = await fetchBiliJson<ArcSearchResponse>(url.toString(), {
-    headers: {
-      cookie,
-      referer: `https://space.bilibili.com/${mid}/video`,
-    },
-  });
-  const list = data.list?.vlist ?? [];
-
-  const videos = list
-    .filter((item) => item.bvid && item.title)
+  const videos = Array.from(entries.values())
+    .slice(0, target)
     .map((item) => ({
       bvid: item.bvid!,
       aid: item.aid ? String(item.aid) : null,
@@ -245,7 +342,8 @@ export async function fetchCreatorVideos(mid: string, limit = 30): Promise<BiliV
       publishedAt: fromUnixSeconds(item.created),
       durationText: item.length ?? null,
       durationSeconds: parseDurationToSeconds(item.length),
-      category: item.typename ?? null,
+      category: item.typename?.trim() || null,
+      categoryId: item.typeid || undefined,
       viewCount: parseBiliNumber(item.play),
       danmakuCount: parseBiliNumber(item.video_review),
       replyCount: parseBiliNumber(item.comment),
@@ -255,17 +353,40 @@ export async function fetchCreatorVideos(mid: string, limit = 30): Promise<BiliV
       likeCount: 0,
     }));
 
-  return mapWithConcurrency(videos, 4, async (video) => {
+  const enriched = await mapWithConcurrency(videos, 4, async (video): Promise<BiliVideoItem> => {
     try {
-      const stats = await fetchVideoStats(video.bvid, cookie);
+      const detail = await fetchVideoDetail(video.bvid, cookie);
       return {
         ...video,
-        ...stats,
+        ...detail,
+        category: detail.category ?? video.category,
+        categoryId: detail.categoryId ?? video.categoryId,
       };
-    } catch {
+    } catch (error) {
+      console.debug("视频详情采集失败", {
+        bvid: video.bvid,
+        code: error instanceof BiliApiError ? error.code : undefined,
+        status: error instanceof BiliApiError ? error.status : undefined,
+      });
       return video;
     }
   });
+
+  if (!enriched.some((video) => !video.category && video.categoryId)) return enriched;
+
+  try {
+    const categories = await fetchCategoryPaths(cookie);
+    return enriched.map((video) => ({
+      ...video,
+      category: video.category ?? categories.get(video.categoryId ?? 0) ?? null,
+    }));
+  } catch (error) {
+    console.debug("获取 B 站投稿分区树失败", {
+      code: error instanceof BiliApiError ? error.code : undefined,
+      status: error instanceof BiliApiError ? error.status : undefined,
+    });
+    return enriched;
+  }
 }
 
 export function isRiskControlError(error: unknown): boolean {

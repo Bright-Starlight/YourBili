@@ -117,7 +117,7 @@ export function SettingsForm({ settings }: { settings: AppSetting }) {
         </div>
         <div className="space-y-2">
           <Label htmlFor="maxVideosPerUp">单个 UP 单次最多内容数</Label>
-          <Input id="maxVideosPerUp" name="maxVideosPerUp" type="number" min={1} max={50} defaultValue={settings.maxVideosPerUp} />
+          <Input id="maxVideosPerUp" name="maxVideosPerUp" type="number" min={1} max={300} defaultValue={settings.maxVideosPerUp} />
         </div>
         <div className="space-y-2">
           <Label htmlFor="requestDelayMinMs">请求间隔最小值（毫秒）</Label>

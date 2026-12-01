@@ -474,6 +474,10 @@ export default async function ContentsPage({ searchParams }: PageProps) {
               paginatedContents.map((item) => {
                 const trend = trendsByContentId.get(item.id);
                 const durationText = formatDurationFromSeconds(item.durationSeconds);
+                const category = item.category?.trim();
+                const tags = Array.isArray(item.tags)
+                  ? [...new Set(item.tags.filter((tag): tag is string => typeof tag === "string" && tag.trim() !== ""))]
+                  : [];
 
                 return (
                   <TableRow key={item.id}>
@@ -509,6 +513,24 @@ export default async function ContentsPage({ searchParams }: PageProps) {
                           >
                             {item.title}
                           </a>
+                          {category || tags.length > 0 ? (
+                            <ul aria-label="视频分区和标签" className="mt-1 flex max-w-[280px] flex-wrap gap-1">
+                              {category ? (
+                                <li className="min-w-0">
+                                  <Badge variant="secondary" className="max-w-full whitespace-normal break-all">
+                                    {category}
+                                  </Badge>
+                                </li>
+                              ) : null}
+                              {tags.map((tag) => (
+                                <li key={tag} className="min-w-0">
+                                  <Badge variant="outline" className="max-w-full whitespace-normal break-all">
+                                    {tag}
+                                  </Badge>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
                           <div className="mt-1 flex items-center gap-2 text-xs text-slate-500">
                             {item.creator.avatarUrl ? (
                               <Image
