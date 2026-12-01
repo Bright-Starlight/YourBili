@@ -14,7 +14,8 @@
     "db:push": "node scripts/init-db.mjs",
     "db:init": "prisma generate & node scripts/init-db.mjs",
     "db:migrate": "prisma migrate dev",
-    "monitor": "tsx scripts/monitor.mjs"
+    "monitor": "tsx scripts/monitor.mjs",
+    "analyze:slicing": "tsx scripts/analyze-slicing.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.19.0",
