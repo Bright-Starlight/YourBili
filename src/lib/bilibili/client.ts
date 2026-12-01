@@ -153,10 +153,15 @@ async function fetchBiliJson<T>(url: string, init?: RequestInit): Promise<T> {
   return payload.data;
 }
 
+const DEFAULT_PAGE_DELAY_MS = process.env.NODE_ENV === "test" ? 0 : 350;
+const DEFAULT_DETAIL_DELAY_MS = process.env.NODE_ENV === "test" ? 0 : 80;
+const sleep = (ms: number) => (ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve());
+
 async function mapWithConcurrency<T, R>(
   items: T[],
   concurrency: number,
   mapper: (item: T, index: number) => Promise<R>,
+  delayMs = 0,
 ): Promise<R[]> {
   const results = new Array<R>(items.length);
   let nextIndex = 0;
@@ -167,6 +172,9 @@ async function mapWithConcurrency<T, R>(
       while (nextIndex < items.length) {
         const index = nextIndex;
         nextIndex += 1;
+        if (delayMs > 0 && index >= workerCount) {
+          await sleep(delayMs);
+        }
         results[index] = await mapper(items[index], index);
       }
     }),
@@ -290,6 +298,10 @@ export async function fetchCreatorVideos(mid: string, limit = 30): Promise<BiliV
   const entries = new Map<string, ArcVideo>();
 
   for (let page = 1; entries.size < target; page += 1) {
+    if (page > 1 && DEFAULT_PAGE_DELAY_MS > 0) {
+      await sleep(DEFAULT_PAGE_DELAY_MS);
+    }
+
     const signedParams = await signWithLiveWbiKeys({
       mid,
       pn: page,
@@ -353,24 +365,29 @@ export async function fetchCreatorVideos(mid: string, limit = 30): Promise<BiliV
       likeCount: 0,
     }));
 
-  const enriched = await mapWithConcurrency(videos, 4, async (video): Promise<BiliVideoItem> => {
-    try {
-      const detail = await fetchVideoDetail(video.bvid, cookie);
-      return {
-        ...video,
-        ...detail,
-        category: detail.category ?? video.category,
-        categoryId: detail.categoryId ?? video.categoryId,
-      };
-    } catch (error) {
-      console.debug("视频详情采集失败", {
-        bvid: video.bvid,
-        code: error instanceof BiliApiError ? error.code : undefined,
-        status: error instanceof BiliApiError ? error.status : undefined,
-      });
-      return video;
-    }
-  });
+  const enriched = await mapWithConcurrency(
+    videos,
+    3,
+    async (video): Promise<BiliVideoItem> => {
+      try {
+        const detail = await fetchVideoDetail(video.bvid, cookie);
+        return {
+          ...video,
+          ...detail,
+          category: detail.category ?? video.category,
+          categoryId: detail.categoryId ?? video.categoryId,
+        };
+      } catch (error) {
+        console.debug("视频详情采集失败", {
+          bvid: video.bvid,
+          code: error instanceof BiliApiError ? error.code : undefined,
+          status: error instanceof BiliApiError ? error.status : undefined,
+        });
+        return video;
+      }
+    },
+    DEFAULT_DETAIL_DELAY_MS,
+  );
 
   if (!enriched.some((video) => !video.category && video.categoryId)) return enriched;
 
@@ -390,5 +407,8 @@ export async function fetchCreatorVideos(mid: string, limit = 30): Promise<BiliV
 }
 
 export function isRiskControlError(error: unknown): boolean {
-  return error instanceof BiliApiError && (String(error.code) === "-412" || error.status === 412);
+  return (
+    error instanceof BiliApiError &&
+    (String(error.code) === "-412" || String(error.code) === "-352" || error.status === 412)
+  );
 }

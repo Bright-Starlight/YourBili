@@ -25,7 +25,8 @@ type CreateTaskInput = {
   creatorIds?: string[];
 };
 
-const TASK_RUN_TIMEOUT_MS = 3 * 60 * 1000;
+const TASK_RUN_TIMEOUT_MS = 10 * 60 * 1000;
+const CONTENT_UPSERT_BATCH_SIZE = 50;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const globalMonitorRuntime = globalThis as unknown as {
   yourBiliActiveMonitorTasks?: Set<string>;
@@ -165,66 +166,73 @@ export async function syncCreatorById(creatorId: string, options: SyncOptions = 
   }
 
   let contentCount = 0;
-  for (const video of videos) {
-    const content = await prisma.contentItem.upsert({
-      where: { bvid: video.bvid },
-      create: {
-        bvid: video.bvid,
-        aid: video.aid,
-        creatorId: updatedCreator.id,
-        title: video.title,
-        coverUrl: video.coverUrl,
-        publishedAt: video.publishedAt,
-        durationText: video.durationText,
-        durationSeconds: video.durationSeconds,
-        category: video.category,
-        categoryId: video.categoryId,
-        categoryV2Id: video.categoryV2Id,
-        tags: video.tags,
-        viewCount: video.viewCount,
-        danmakuCount: video.danmakuCount,
-        replyCount: video.replyCount,
-        favoriteCount: video.favoriteCount,
-        coinCount: video.coinCount,
-        shareCount: video.shareCount,
-        likeCount: video.likeCount,
-        lastFetchedAt: now,
-      },
-      update: {
-        creatorId: updatedCreator.id,
-        title: video.title,
-        coverUrl: video.coverUrl,
-        publishedAt: video.publishedAt,
-        durationText: video.durationText,
-        durationSeconds: video.durationSeconds,
-        category: video.category ?? undefined,
-        categoryId: video.categoryId,
-        categoryV2Id: video.categoryV2Id,
-        tags: video.tags,
-        viewCount: video.viewCount,
-        danmakuCount: video.danmakuCount,
-        replyCount: video.replyCount,
-        favoriteCount: video.favoriteCount,
-        coinCount: video.coinCount,
-        shareCount: video.shareCount,
-        likeCount: video.likeCount,
-        lastFetchedAt: now,
-      },
-    });
+  for (let start = 0; start < videos.length; start += CONTENT_UPSERT_BATCH_SIZE) {
+    const batch = videos.slice(start, start + CONTENT_UPSERT_BATCH_SIZE);
+    await prisma.$transaction(async (tx) => {
+      const snapshotRows: Prisma.MetricSnapshotCreateManyInput[] = [];
+      for (const video of batch) {
+        const content = await tx.contentItem.upsert({
+          where: { bvid: video.bvid },
+          create: {
+            bvid: video.bvid,
+            aid: video.aid,
+            creatorId: updatedCreator.id,
+            title: video.title,
+            coverUrl: video.coverUrl,
+            publishedAt: video.publishedAt,
+            durationText: video.durationText,
+            durationSeconds: video.durationSeconds,
+            category: video.category,
+            categoryId: video.categoryId,
+            categoryV2Id: video.categoryV2Id,
+            tags: video.tags,
+            viewCount: video.viewCount,
+            danmakuCount: video.danmakuCount,
+            replyCount: video.replyCount,
+            favoriteCount: video.favoriteCount,
+            coinCount: video.coinCount,
+            shareCount: video.shareCount,
+            likeCount: video.likeCount,
+            lastFetchedAt: now,
+          },
+          update: {
+            creatorId: updatedCreator.id,
+            title: video.title,
+            coverUrl: video.coverUrl,
+            publishedAt: video.publishedAt,
+            durationText: video.durationText,
+            durationSeconds: video.durationSeconds,
+            category: video.category ?? undefined,
+            categoryId: video.categoryId,
+            categoryV2Id: video.categoryV2Id,
+            tags: video.tags,
+            viewCount: video.viewCount,
+            danmakuCount: video.danmakuCount,
+            replyCount: video.replyCount,
+            favoriteCount: video.favoriteCount,
+            coinCount: video.coinCount,
+            shareCount: video.shareCount,
+            likeCount: video.likeCount,
+            lastFetchedAt: now,
+          },
+        });
+        snapshotRows.push({
+          contentId: content.id,
+          viewCount: content.viewCount,
+          danmakuCount: content.danmakuCount,
+          replyCount: content.replyCount,
+          favoriteCount: content.favoriteCount,
+          coinCount: content.coinCount,
+          shareCount: content.shareCount,
+          likeCount: content.likeCount,
+        });
+      }
 
-    await prisma.metricSnapshot.create({
-      data: {
-        contentId: content.id,
-        viewCount: content.viewCount,
-        danmakuCount: content.danmakuCount,
-        replyCount: content.replyCount,
-        favoriteCount: content.favoriteCount,
-        coinCount: content.coinCount,
-        shareCount: content.shareCount,
-        likeCount: content.likeCount,
-      },
+      if (snapshotRows.length > 0) {
+        await tx.metricSnapshot.createMany({ data: snapshotRows });
+      }
     });
-    contentCount += 1;
+    contentCount += batch.length;
   }
 
   return { creator: updatedCreator, contentCount };

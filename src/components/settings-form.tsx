@@ -62,7 +62,7 @@ export function SettingsForm({ settings }: { settings: AppSetting }) {
         setMessage(payload.error || "保存失败");
         return;
       }
-      setMessage("设置已保存");
+      setMessage("设置已保存。抓取上限等配置将在下次监控任务执行或手动同步 UP 主时生效（如尚未创建任务，请前往“监控任务”创建）。");
       router.refresh();
     });
   }
@@ -118,6 +118,7 @@ export function SettingsForm({ settings }: { settings: AppSetting }) {
         <div className="space-y-2">
           <Label htmlFor="maxVideosPerUp">单个 UP 单次最多内容数</Label>
           <Input id="maxVideosPerUp" name="maxVideosPerUp" type="number" min={1} max={300} defaultValue={settings.maxVideosPerUp} />
+          <p className="text-xs text-slate-500">修改后不会立即重抓，将在下次监控任务执行或手动点击“立即同步”时生效。</p>
         </div>
         <div className="space-y-2">
           <Label htmlFor="requestDelayMinMs">请求间隔最小值（毫秒）</Label>
